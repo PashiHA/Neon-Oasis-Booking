@@ -7,17 +7,41 @@ require("dotenv").config({
 const express = require("express");
 const cors = require("cors");
 const path = require("path");
-const basicAuth = require("express-basic-auth");
+
 const { chromium } = require("playwright");
+const admin = require("firebase-admin");
+const {parseMetaGameUrl, validateSnapshot, makeStore} = require('./vrCatalogStore');
+let catalogStore;
+function getCatalogStore() {
+  if (!catalogStore) {
+    if (!admin.apps.length) {
+      const raw = process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
+      const databaseURL = process.env.FIREBASE_DATABASE_URL || process.env.REACT_APP_FIREBASE_DATABASE_URL;
+      if (!databaseURL) throw Error('Не задан FIREBASE_DATABASE_URL');
+      admin.initializeApp({credential: raw ? admin.credential.cert(JSON.parse(raw)) : admin.credential.applicationDefault(), databaseURL});
+    }
+    catalogStore = makeStore(admin.database());
+  }
+  return catalogStore;
+}
+let lastAttemptAt = 0;
+let lastRefreshError = null;
+async function restoreVrCatalog() {
+  const saved = await getCatalogStore().read();
+  if (saved && saved.updatedAt >= vrCatalogCache.updatedAt) vrCatalogCache = saved;
+  return saved;
+}
 
 const app = express();
 const PORT = process.env.PORT || 5000;
 
-const ADMIN_USER = process.env.ADMIN_USER;
-const ADMIN_PASS = process.env.ADMIN_PASS;
+
 
 app.use(cors());
 app.use(express.json());
+app.get("/api/reviews", require("../api/reviews"));
+app.get("/api/bookings/availability", require("../api/bookings/availability"));
+for(const action of ["create","update","cancel"]) app.post(`/api/bookings/${action}`,require(`../api/bookings/${action}`));
 
 /* =========================================================
    НАСТРОЙКИ КАТАЛОГА
@@ -112,51 +136,6 @@ function titleFromSlug(slug = "") {
       );
     })
     .join(" ");
-}
-
-function normalizeMetaUrl(href = "") {
-  try {
-    return new URL(
-      href,
-      "https://www.meta.com"
-    ).href;
-  } catch {
-    return "";
-  }
-}
-
-function parseMetaGameUrl(href = "") {
-  const normalizedUrl =
-    normalizeMetaUrl(href);
-
-  const match = normalizedUrl.match(
-    /\/experiences\/(?:quest\/)?([^/]+)\/(\d+)\/?/i
-  );
-
-  if (!match) {
-    return null;
-  }
-
-  const slug = match[1];
-  const metaId = match[2];
-
-  if (
-    !slug ||
-    !metaId ||
-    slug === "section" ||
-    slug === "quest" ||
-    slug === "meta-horizon-plus"
-  ) {
-    return null;
-  }
-
-  return {
-    slug,
-    metaId,
-    url:
-      "https://www.meta.com/experiences/" +
-      `${slug}/${metaId}/`,
-  };
 }
 
 /* =========================================================
@@ -456,108 +435,34 @@ async function dismissMetaCookies(page) {
    ПРОКРУТКА СТРАНИЦЫ
 ========================================================= */
 
-async function scrollToLoadAllGames(page) {
-  let previousHeight = 0;
-  let unchangedAttempts = 0;
-
-  for (
-    let attempt = 0;
-    attempt < 30;
-    attempt += 1
-  ) {
-    const currentHeight =
-      await page.evaluate(() => {
-        return document.body.scrollHeight;
-      });
-
-    await page.evaluate(() => {
-      window.scrollTo(
-        0,
-        document.body.scrollHeight
-      );
-    });
-
-    await page.waitForTimeout(700);
-
-    if (
-      currentHeight === previousHeight
-    ) {
-      unchangedAttempts += 1;
-    } else {
-      unchangedAttempts = 0;
-    }
-
-    previousHeight = currentHeight;
-
-    if (unchangedAttempts >= 3) {
-      break;
-    }
-  }
-
-  await page.evaluate(() => {
-    window.scrollTo(0, 0);
-  });
+async function collectRawCards(page) {
+  return page.evaluate(() => Array.from(document.querySelectorAll('a[href*="/experiences/"]')).map(link=>{
+    const image=link.querySelector('img');
+    const heading=link.querySelector('h1,h2,h3,h4,[role="heading"]');
+    return {href:link.getAttribute('href')||'',text:(heading?.textContent||link.getAttribute('aria-label')||link.textContent||'').trim(),imageUrl:image?.currentSrc||image?.getAttribute('data-src')||image?.src||'',imageAlt:image?.alt||''};
+  }));
 }
-
-/* =========================================================
-   ПОЛУЧЕНИЕ ИГР СО СТРАНИЦЫ
-========================================================= */
-
-async function extractGamesFromPage(
-  page,
-  catalog
-) {
-  const rawCards =
-    await page.evaluate(() => {
-      const links = [
-        ...document.querySelectorAll(
-          'a[href*="/experiences/"]'
-        ),
-      ];
-
-      return links.map((link) => {
-        const image =
-          link.querySelector("img");
-
-        const heading =
-          link.querySelector(
-            [
-              "h1",
-              "h2",
-              "h3",
-              "h4",
-              "[role='heading']",
-            ].join(",")
-          );
-
-        return {
-          href:
-            link.getAttribute("href") ||
-            "",
-
-          text:
-            (
-              heading?.textContent ||
-              link.getAttribute(
-                "aria-label"
-              ) ||
-              link.textContent ||
-              ""
-            ).trim(),
-
-          imageUrl:
-            image?.currentSrc ||
-            image?.src ||
-            image?.getAttribute("src") ||
-            image?.getAttribute("data-src") ||
-            "",
-
-          imageAlt:
-            image?.alt || "",
-        };
-      });
-    });
-
+async function scrollToLoadAllGames(page) {
+  const seen = new Map();
+  let stable = 0;
+  for (let i=0;i<90;i++) {
+    const before=seen.size;
+    for (const c of await collectRawCards(page)) {
+      const parsed=parseMetaGameUrl(c.href);
+      if (!parsed) continue;
+      const old=seen.get(parsed.metaId);
+      if (!old || (!old.imageUrl && c.imageUrl) || (!old.text && c.text)) seen.set(parsed.metaId,c);
+    }
+    const more=page.getByRole('button',{name:/^(load more|show more|see more)$/i}).first();
+    if (await more.isVisible().catch(()=>false)) await more.click({timeout:2500}).catch(()=>{});
+    const atEnd=await page.evaluate(()=>{ const el=document.scrollingElement; const end=el.scrollTop+innerHeight>=el.scrollHeight-8; window.scrollBy(0,Math.max(300,innerHeight*.8)); return end; });
+    stable=atEnd && before===seen.size ? stable+1 : 0;
+    if(stable>=5) return [...seen.values()];
+    await page.waitForTimeout(850);
+  }
+  throw Error('Не удалось подтвердить завершение загрузки списка Meta');
+}
+async function extractGamesFromPage(page,catalog,rawCards) {
   const installedGames =
     getInstalledHorizonGames();
 
@@ -591,7 +496,7 @@ async function extractGamesFromPage(
         parsedUrl.slug
       );
 
-    if (isGarbageGameTitle(title)) {
+    if (!title || isGarbageGameTitle(title)) {
       continue;
     }
 
@@ -605,7 +510,7 @@ async function extractGamesFromPage(
           : "Игра из основного каталога Meta Horizon+.",
 
       trailerUrl: parsedUrl.url,
-      imageUrl: rawCard.imageUrl || "",
+      imageUrl: /^https:\/\//i.test(rawCard.imageUrl) ? rawCard.imageUrl : "",
       ownership: "horizon-plus",
       catalog: catalog.key,
       catalogName: catalog.name,
@@ -682,7 +587,6 @@ async function loadCatalogWithBrowser(
             .resourceType();
 
         if (
-          resourceType === "image" ||
           resourceType === "media" ||
           resourceType === "font"
         ) {
@@ -720,13 +624,16 @@ async function loadCatalogWithBrowser(
     }
 
     await dismissMetaCookies(page);
-    await page.waitForTimeout(3000);
-    await scrollToLoadAllGames(page);
+    // Wait for a real game link; navigation/header alone is not a catalog.
+    await page.waitForFunction(() => Array.from(document.querySelectorAll('a[href*="/experiences/"]')).some(a => {
+      try {const p=new URL(a.href).pathname.split('/').filter(Boolean);return p[0]==='experiences' && !['section','view','collection'].includes(p[1]) && /^\d{8,}$/.test(p[p.length-1]);} catch {return false;}
+    }), undefined, {timeout: 30000});
+    const rawCards = await scrollToLoadAllGames(page);
 
     const games =
       await extractGamesFromPage(
         page,
-        catalog
+        catalog, rawCards
       );
 
     if (
@@ -882,7 +789,7 @@ async function loadAllHorizonCatalogs() {
       );
     }
 
-    vrCatalogCache = {
+    const candidate = {
       games,
 
       catalogs:
@@ -906,6 +813,8 @@ async function loadAllHorizonCatalogs() {
       updatedAt: Date.now(),
     };
 
+    validateSnapshot(candidate);
+    vrCatalogCache = await getCatalogStore().save(candidate);
     console.log(
       "Всего уникальных игр Horizon+:",
       games.length
@@ -938,8 +847,9 @@ function refreshHorizonCatalogs() {
     return vrCatalogRefreshPromise;
   }
 
+  lastAttemptAt = Date.now();
   vrCatalogRefreshPromise =
-    loadAllHorizonCatalogs()
+    loadAllHorizonCatalogs().then(result=>{lastRefreshError=null;return result;}).catch(error=>{lastRefreshError=error.message;throw error;})
       .finally(() => {
         vrCatalogRefreshPromise = null;
       });
@@ -959,6 +869,9 @@ app.get(
       service: "Neon Oasis VR API",
       cacheGames:
         vrCatalogCache.games.length,
+      refreshing: Boolean(vrCatalogRefreshPromise),
+      lastAttemptAt: lastAttemptAt || null,
+      lastRefreshFailed: Boolean(lastRefreshError),
 
       updatedAt:
         vrCatalogCache.updatedAt
@@ -974,91 +887,15 @@ app.get(
    API VR-ИГР
 ========================================================= */
 
-app.get(
-  "/api/vr-games",
-  async (req, res) => {
-    const cacheIsFresh =
-      vrCatalogCache.games.length > 0 &&
-      Date.now() -
-        vrCatalogCache.updatedAt <
-        VR_CACHE_TIME;
-
-    if (cacheIsFresh) {
-      return res.json({
-        games:
-          vrCatalogCache.games,
-
-        catalogs:
-          vrCatalogCache.catalogs,
-
-        source: "cache",
-
-        updatedAt: new Date(
-          vrCatalogCache.updatedAt
-        ).toISOString(),
-      });
-    }
-
-    try {
-      const result =
-        await refreshHorizonCatalogs();
-
-      return res.json({
-        games: result.games,
-
-        catalogs:
-          result.catalogs,
-
-        source:
-          "meta-horizon-plus",
-
-        updatedAt: new Date(
-          result.updatedAt
-        ).toISOString(),
-      });
-    } catch (error) {
-      console.error(
-        "Ошибка обновления Horizon+:",
-        error
-      );
-
-      if (
-        vrCatalogCache.games.length > 0
-      ) {
-        return res.json({
-          games:
-            vrCatalogCache.games,
-
-          catalogs:
-            vrCatalogCache.catalogs,
-
-          source: "stale-cache",
-
-          warning:
-            "Показан предыдущий каталог.",
-
-          updatedAt: new Date(
-            vrCatalogCache.updatedAt
-          ).toISOString(),
-        });
-      }
-
-      return res
-        .status(503)
-        .json({
-          games: [],
-          catalogs: [],
-
-          error:
-            "Не удалось получить каталоги Horizon+.",
-
-          details:
-            error.message,
-        });
-    }
+app.get('/api/vr-games', async (req,res)=>{
+  res.setHeader('Cache-Control','no-store');
+  try { if (!vrCatalogCache.updatedAt) await restoreVrCatalog(); } catch(e) {lastRefreshError=e.message;}
+  if (!vrCatalogCache.updatedAt || Date.now()-vrCatalogCache.updatedAt>=VR_CACHE_TIME) {
+    if (!vrCatalogRefreshPromise && Date.now()-lastAttemptAt>=15*60*1000) refreshHorizonCatalogs().catch(e=>console.error('Meta sync:',e.message));
   }
-);
-
+  if (!vrCatalogCache.games.length) return res.status(503).json({error:'Каталог Meta ещё не сохранён',refreshing:!!vrCatalogRefreshPromise});
+  return res.json({...vrCatalogCache,source:'firebase',warning:lastRefreshError?'Показан последний сохранённый каталог':null});
+});
 /* =========================================================
    ПРИНУДИТЕЛЬНОЕ ОБНОВЛЕНИЕ
 ========================================================= */
@@ -1073,21 +910,12 @@ app.post(
     const token =
       authHeader.split(" ")[1];
 
-    if (
-      !process.env.API_TOKEN ||
-      token !==
-        process.env.API_TOKEN
-    ) {
-      return res
-        .status(403)
-        .json({
-          error: "Нет доступа",
-        });
+    let allowed = Boolean(process.env.API_TOKEN && token === process.env.API_TOKEN);
+    if (!allowed && token) {
+      try { getCatalogStore(); allowed=(await admin.auth().verifyIdToken(token)).admin===true; } catch {}
     }
-
+    if (!allowed) return res.status(403).json({error:'Нет доступа'});
     try {
-      vrCatalogCache.updatedAt = 0;
-
       const result =
         await refreshHorizonCatalogs();
 
@@ -1204,25 +1032,6 @@ app.post(
    ЗАЩИТА АДМИНКИ
 ========================================================= */
 
-if (ADMIN_USER && ADMIN_PASS) {
-  app.use(
-    "/admin",
-    basicAuth({
-      users: {
-        [ADMIN_USER]:
-          ADMIN_PASS,
-      },
-
-      challenge: true,
-      realm: "Admin Panel",
-    })
-  );
-} else {
-  console.warn(
-    "ADMIN_USER или ADMIN_PASS не заданы."
-  );
-}
-
 /* =========================================================
    СТАТИКА REACT
 ========================================================= */
@@ -1286,7 +1095,17 @@ app.use(
    ЗАПУСК
 ========================================================= */
 
-app.listen(PORT, "0.0.0.0", () => {
+async function scheduledRefresh() {
+  try {
+    await restoreVrCatalog();
+    if (!vrCatalogCache.updatedAt || Date.now()-vrCatalogCache.updatedAt>=VR_CACHE_TIME) await refreshHorizonCatalogs();
+  } catch(e) {lastRefreshError=e.message;console.error('Meta sync:',e.message);}
+}
+if (process.argv.includes('--sync-vr-once')) {
+  (async()=>{try { await restoreVrCatalog(); const result=await refreshHorizonCatalogs(); console.log('Saved',result.games.length); } catch(e){console.error(e.message);process.exitCode=1;} finally {await Promise.all(admin.apps.map(a=>a.delete()));}})();
+} else app.listen(PORT, "0.0.0.0", () => {
+  scheduledRefresh();
+  setInterval(scheduledRefresh, 30*60*1000).unref();
   console.log(
     `Server is running on port ${PORT}`
   );

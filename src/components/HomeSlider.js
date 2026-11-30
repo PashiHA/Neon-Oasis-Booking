@@ -1,98 +1,15 @@
-// src/components/HomeSlider.jsx
-import React, { useCallback, useEffect, useRef, useState } from "react";
-import "./HomeSlider.css";
-
-export default function HomeSlider({ images = [], interval = 2000 }) {
-  const [index, setIndex] = useState(0);
-  const timerRef = useRef(null);
-  const touchStartX = useRef(null);
-
-  const count = images.length;
-  if (!count) return null;
-
-  const clear = () => {
-    if (timerRef.current) {
-      clearInterval(timerRef.current);
-      timerRef.current = null;
-    }
-  };
-
-  const start = useCallback(() => {
-    clear();
-    timerRef.current = setInterval(
-      () => setIndex((i) => (i + 1) % count),
-      Math.max(interval, 800)
-    );
-  }, [count, interval]);
-
-  useEffect(() => {
-    start();
-    return clear;
-  }, [start]);
-
-  // Навигация
-  const goTo = (i) => {
-    setIndex(((i % count) + count) % count);
-    start(); // перезапустить автопрокрутку
-  };
-  const next = () => goTo(index + 1);
-  const prev = () => goTo(index - 1);
-
-  // Клавиатура
-  const onKeyDown = (e) => {
-    if (e.key === "ArrowRight") next();
-    if (e.key === "ArrowLeft") prev();
-  };
-
-  // Тач-свайп
-  const onTouchStart = (e) => {
-    touchStartX.current = e.changedTouches[0].clientX;
-  };
-  const onTouchEnd = (e) => {
-    const endX = e.changedTouches[0].clientX;
-    const dx = endX - (touchStartX.current ?? endX);
-    if (Math.abs(dx) > 40) (dx < 0 ? next : prev)();
-    touchStartX.current = null;
-  };
-
-  return (
-    <div
-      className="slider"
-      tabIndex={0}
-      onKeyDown={onKeyDown}
-      onMouseEnter={clear}
-      onMouseLeave={start}
-      onTouchStart={onTouchStart}
-      onTouchEnd={onTouchEnd}
-      aria-roledescription="carousel"
-      aria-label="Фото слайдер"
-    >
-      {/* Слайды */}
-      {images.map((src, i) => (
-        <div
-          key={i}
-          className={`slide ${i === index ? "is-active" : ""}`}
-          style={{ backgroundImage: `url(${src})` }}
-          aria-hidden={i !== index}
-        />
-      ))}
-
-      {/* Стрелки (опционально можешь скрыть) */}
-      
-
-      {/* Точки */}
-      <div className="dots" role="tablist" aria-label="Навигация по слайдам">
-        {images.map((_, i) => (
-          <button
-            key={i}
-            className={`dot ${i === index ? "active" : ""}`}
-            onClick={() => goTo(i)}
-            role="tab"
-            aria-selected={i === index}
-            aria-label={`Перейти к слайду ${i + 1}`}
-          />
-        ))}
-      </div>
-    </div>
-  );
+import React, {useEffect,useState,useRef} from 'react';
+import './HomeSlider.css';
+export default function HomeSlider({images=[],interval=5000}) {
+ const [index,setIndex]=useState(0);
+ const [paused,setPaused]=useState(false);
+ const startX=useRef(null);
+ const count=images.length;
+ useEffect(()=>{if(count<2||paused||window.matchMedia('(prefers-reduced-motion: reduce)').matches)return;const id=setInterval(()=>setIndex(i=>(i+1)%count),Math.max(interval,800));return()=>clearInterval(id);},[count,interval,paused]);
+ const step=(n)=>setIndex(i=>(i+n+count)%count);
+ if(!count)return null;
+ return <div className="slider" aria-label="Фотографии Neon Oasis" aria-roledescription="карусель" onTouchStart={e=>{startX.current=e.changedTouches[0].clientX;}} onTouchEnd={e=>{const dx=e.changedTouches[0].clientX-(startX.current??e.changedTouches[0].clientX);if(Math.abs(dx)>40)step(dx<0?1:-1);startX.current=null;}}>
+ {images.map((src,i)=><div key={src} className={`slide ${i===index?'is-active':''}`} aria-hidden={i!==index} style={{backgroundImage:`url(${src})`}}/>)}
+ <div className="slider-controls"><button type="button" aria-label="Предыдущее фото" onClick={()=>step(-1)}>‹</button><div className="dots">{images.map((_,i)=><button type="button" key={i} className={`dot ${i===index?'active':''}`} aria-label={`Фото ${i+1}`} aria-pressed={i===index} onClick={()=>setIndex(i)}/>)}</div><button type="button" aria-label="Следующее фото" onClick={()=>step(1)}>›</button><button type="button" aria-label={paused?'Продолжить слайдер':'Остановить слайдер'} onClick={()=>setPaused(p=>!p)}>{paused?'▶':'Ⅱ'}</button></div>
+ </div>;
 }

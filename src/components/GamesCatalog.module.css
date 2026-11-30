@@ -476,3 +476,20 @@
 
   .filterBtn{ padding: 7px 10px; font-size: .9rem; }
 }
+/* Neon Oasis 2026 — visual theme */
+.top{padding:24px 10px 18px}.pageTitle{font-size:clamp(2rem,4vw,3.2rem);letter-spacing:-.035em;text-shadow:none;color:#f7f4ff}.pageSubtitle,.sectionSub,.miniDesc,.modalDesc{color:#bfc0d6}.tocBtn,.sectionCard,.modal,.miniCard,.modalCard{background:linear-gradient(150deg,#1b182e,#111321);border-color:#514061;box-shadow:0 8px 22px #0002}.tocBtn:hover,.miniCard:hover,.modalCard:hover{border-color:#e05bc3;box-shadow:0 0 20px #d338af29}.tocTitle,.sectionTitle{color:#e9d9ff}.tocSub{color:#bcbad2}.moreBtn,.filterBtn,.closeBtn{background:#191a2f;border-color:#615079;color:#e9e1ff}.filterBtn.active{background:#502448;border-color:#f36ad4;color:#fff}.modalHeader{border-color:#46344f}.link{color:#81e9ff}.modalImg,.miniImg{background:#0b0c19}.modalGameTitle,.miniTitle{color:#f4f1ff}.modal{border-color:#a44b91}.backdrop{background:#070712c9}.page button:focus-visible,.modal button:focus-visible{outline:2px solid #75e9ff;outline-offset:2px}@media(prefers-reduced-motion:reduce){.tocBtn,.miniCard,.moreBtn,.filterBtn{transition:none}}
+
+/* V6: large previews before opening the full catalogue. */
+.sectionCard{padding:clamp(14px,2vw,24px)}
+.sectionHead{align-items:center;margin-bottom:18px}
+.sectionTitle{font-size:clamp(1.35rem,2vw,1.9rem)}
+.moreBtn{font-size:1rem;padding:12px 16px;line-height:1.25;font-weight:700}
+.previewGrid{grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+.miniCard{display:flex;flex-direction:column;gap:0;padding:0;min-width:0;min-height:0;overflow:hidden}
+.miniImg{width:100%;height:auto;aspect-ratio:16/9;border:0;border-radius:0;flex-shrink:0}
+.miniImg img{width:100%;height:100%;object-fit:cover}
+.miniInfo{padding:14px 16px;min-width:0}
+.miniTitle{white-space:normal;overflow-wrap:anywhere;font-size:clamp(1.05rem,1.2vw,1.35rem);line-height:1.3}
+.miniDesc{font-size:clamp(.92rem,1vw,1.08rem);-webkit-line-clamp:3}
+@media(min-width:1000px){.previewGrid{grid-template-columns:repeat(4,minmax(0,1fr))}.miniImg{aspect-ratio:4/3}}
+@media(max-width:560px){.sectionHead{gap:8px}.moreBtn{padding:9px;font-size:.85rem}.previewGrid{gap:10px}.miniInfo{padding:10px}.miniTitle{font-size:1rem}.miniDesc{font-size:.85rem;-webkit-line-clamp:2}.miniImg{height:auto;aspect-ratio:16/10}}

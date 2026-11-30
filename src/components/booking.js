@@ -1,6 +1,4 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { db } from "../firebase";
-import { ref, onValue } from "firebase/database";
 import "./booking.css";
 
 export default function Booking() {
@@ -12,7 +10,7 @@ export default function Booking() {
       PS5: 2,
       Billiard: 2,
       Autosim: 2,
-      PC: 5, // ✅ ПК
+      PC: 10, // ✅ ПК
     }),
     []
   );
@@ -31,16 +29,31 @@ export default function Booking() {
   const [successMsg, setSuccessMsg] = useState("");
   const [bookingsList, setBookingsList] = useState([]);
   const [loading, setLoading] = useState(false);
+  const [availability, setAvailability] = useState({date:"", ready:false, error:false});
+  const available = availability.ready && availability.date === formData.date;
 
-  // читаем брони для календаря (занятость)
+  // Public API returns slot counts only, never client contacts or edit tokens.
   useEffect(() => {
-    const bookingsRef = ref(db, "bookings");
-    return onValue(bookingsRef, (snapshot) => {
-      const data = snapshot.val() || {};
-      const list = Object.entries(data).map(([id, b]) => ({ id, ...b }));
-      setBookingsList(list);
-    });
-  }, []);
+    const controller = new AbortController();
+    const date = formData.date;
+    setAvailability({date, ready:false, error:false});
+    let pending = false;
+    async function refresh() {
+      if (pending || controller.signal.aborted || !date) return;
+      pending = true;
+      try {
+        const response = await fetch(`/api/bookings/availability?date=${encodeURIComponent(date)}`, {signal:controller.signal, cache:'no-store'});
+        if (!response.ok) throw new Error('Unavailable');
+        const data = await response.json();
+        if (!Array.isArray(data.slots)) throw new Error('Invalid response');
+        if (!controller.signal.aborted) { setBookingsList(data.slots); setAvailability({date, ready:true, error:false}); }
+      } catch { if (!controller.signal.aborted) setAvailability({date, ready:false, error:true}); }
+      finally { pending = false; }
+    }
+    refresh();
+    const timer = setInterval(refresh, 15000);
+    return () => { controller.abort(); clearInterval(timer); };
+  }, [formData.date]);
 
   const timeslots = useMemo(() => {
     const slots = [];
@@ -97,6 +110,7 @@ export default function Booking() {
       return;
     }
 
+    if (!available) { alert("Занятость пока недоступна. Попробуйте ещё раз."); return; }
     // Клиентская проверка для удобства (финальная будет на сервере)
     const max = capacity[formData.service] || 1;
     const used = countForSlot(formData.service, formData.date, formData.time);
@@ -195,8 +209,10 @@ export default function Booking() {
 
   return (
     <div className="booking-form-container">
+      <div className="booking-intro"><div className="eyebrow">NEON OASIS / BOOKING</div><h1>Твоя следующая <span>игра.</span></h1><p>Выбери развлечение, дату и свободное время. Заполни контакты, чтобы забронировать место.</p></div>
       <form onSubmit={sendBooking} className="booking-form">
-        <h2>Забронировать</h2>
+        <h2>Оформление бронирования</h2>
+        <p className="booking-step-note">Контакты и параметры сеанса</p>
 
         <label>
           Имя:
@@ -227,7 +243,7 @@ export default function Booking() {
             <option value="PS5">PlayStation 5</option>
             <option value="Billiard">Бильярд</option>
             <option value="Autosim">Автосимулятор</option>
-            <option value="PC">Компьютеры (5 ПК)</option>
+            <option value="PC">Компьютеры (10 ПК)</option>
           </select>
         </label>
 
@@ -251,10 +267,12 @@ export default function Booking() {
           <input type="date" name="date" value={formData.date} onChange={handleChange} required />
         </label>
 
-        {renderCalendar()}
+        {formData.service && <div className="booking-calendar-heading"><strong>Доступное время</strong><span>Выбери один таймслот</span></div>}
+        {formData.service && !available && <p role="status">{availability.error ? "Не удалось загрузить занятость. Повторяем запрос…" : "Загружаем свободные места…"}</p>}
+        {available && renderCalendar()}
 
-        <button type="submit" disabled={!formData.time || loading}>
-          {loading ? "Отправка..." : "Отправить"}
+        <button type="submit" disabled={!available || !formData.time || loading}>
+          {loading ? "Отправка..." : "Подтвердить бронирование"}
         </button>
 
         {success && <div className="success">{successMsg || "Бронирование отправлено!"}</div>}

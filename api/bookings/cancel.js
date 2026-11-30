@@ -79,6 +79,6 @@ module.exports = async (req, res) => {
     return sendJson(res, 200, { ok: true });
   } catch (err) {
     console.error("cancel booking error:", err);
-    return sendJson(res, 500, { error: "Server error", details: String(err?.message || err) });
+    return sendJson(res, 500, { error: "Server error" });
   }
 };

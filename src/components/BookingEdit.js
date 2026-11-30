@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
+import "./BookingEdit.css";
 
 export default function BookingEdit() {
   const qs = new URLSearchParams(window.location.search);
@@ -19,7 +20,7 @@ export default function BookingEdit() {
   const [msg, setMsg] = useState("");
 
   const capacity = useMemo(
-    () => ({ VR: 4, PS5: 2, Billiard: 2, Autosim: 2, PC: 5 }),
+    () => ({ VR: 4, PS5: 2, Billiard: 2, Autosim: 2, PC: 10 }),
     []
   );
 
@@ -123,14 +124,14 @@ export default function BookingEdit() {
   };
 
   return (
-    <div style={{ maxWidth: 560, margin: "0 auto", padding: 16, color: "#fff" }}>
+    <div className="neo-edit">
       <h2 style={{ marginBottom: 10 }}>Изменить / отменить бронь</h2>
 
       <div style={{ opacity: 0.9, marginBottom: 16 }}>
         Номер брони: <b>{bid || "—"}</b>
       </div>
 
-      <form onSubmit={save} style={{ display: "grid", gap: 10 }}>
+      <form onSubmit={save} className="neo-edit-form">
         <label>
           Имя:
           <input name="name" value={form.name} onChange={onChange} required />
@@ -153,7 +154,7 @@ export default function BookingEdit() {
             <option value="PS5">PlayStation 5</option>
             <option value="Billiard">Бильярд</option>
             <option value="Autosim">Автосимулятор</option>
-            <option value="PC">Компьютеры (5 ПК)</option>
+            <option value="PC">Компьютеры (10 ПК)</option>
           </select>
         </label>
 
@@ -193,7 +194,7 @@ export default function BookingEdit() {
           type="button"
           onClick={cancel}
           disabled={status === "loading" || status === "cancelled"}
-          style={{ background: "#a00000", color: "#fff", padding: 10, border: "none", cursor: "pointer" }}
+          className="neo-edit-cancel"
         >
           Отменить бронь
         </button>

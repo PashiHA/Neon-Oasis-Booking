@@ -8,10 +8,12 @@ import {
   remove,
   onChildAdded,
   push,
-  set,
-  serverTimestamp
+  serverTimestamp,
+  get, update, increment
 } from 'firebase/database';
 import CalendarBookings from './CalendarBookings';
+import CatalogAdmin from './CatalogAdmin';
+import {PENDING_INVENTORY_KEY, makeInventoryOperation, inventoryUpdates, sameInventoryOperation} from '../inventoryOperations';
 
 const INITIAL_STATUSES = {
   vr1: { status: 'Свободно', until: null },
@@ -23,7 +25,8 @@ const INITIAL_STATUSES = {
   billiard1: { status: 'Свободно', until: null },
   billiard2: { status: 'Свободно', until: null },
   autosim1: { status: 'Свободно', until: null },
-  autosim2: { status: 'Свободно', until: null }
+  autosim2: { status: 'Свободно', until: null },
+  ...Object.fromEntries(Array.from({length: 10}, (_, i) => [`pc${i + 1}`, { status: 'Свободно', until: null }]))
 };
 
 const getLocalDayKeyFromTs = (ts) => {
@@ -60,6 +63,7 @@ const serviceCategory = (key) => {
     return 'sim';
   }
 
+  if (key.startsWith('pc')) return 'pc';
   return 'other';
 };
 
@@ -108,6 +112,7 @@ export default function Admin() {
 
   const [dailyStats, setDailyStats] =
     useState({
+      pc: 0,
       vr: 0,
       ps: 0,
       billiard: 0,
@@ -141,8 +146,16 @@ export default function Admin() {
     setDrinkActionBusy
   ] = useState(false);
 
-  const drinkActionLockRef =
-    useRef(false);
+  const drinkActionLockRef = useRef(false);
+  const [inventoryConnected, setInventoryConnected] = useState(false);
+  const [stockReady, setStockReady] = useState(false);
+  const [pendingInventory, setPendingInventory] = useState(() => {
+    try { return JSON.parse(sessionStorage.getItem(PENDING_INVENTORY_KEY) || 'null'); }
+    catch { return null; }
+  });
+  const pendingInventoryRef = useRef(pendingInventory);
+  useEffect(() => onValue(ref(db, '.info/connected'), snap => setInventoryConnected(snap.val() === true)), []);
+
 
   const [showShipment, setShowShipment] =
     useState(false);
@@ -330,7 +343,8 @@ export default function Admin() {
           snapshot.val() || {};
 
         setDailyStats({
-          vr: 0,
+          pc: 0,
+      vr: 0,
           ps: 0,
           billiard: 0,
           sim: 0,
@@ -411,10 +425,9 @@ export default function Admin() {
     const unsubscribe = onValue(
       stockRef,
       (snapshot) => {
-        setDrinkStock(
-          snapshot.val() || {}
-        );
-      }
+        setDrinkStock(snapshot.val() || {});
+        setStockReady(true);
+      }, () => { setStockReady(false); setUiMsg('Нет доступа к остаткам напитков. Проверьте права Firebase.'); }
     );
 
     return () => unsubscribe();
@@ -488,7 +501,7 @@ export default function Admin() {
       return (
         'Firebase запретила запись. ' +
         'Проверьте Database Rules для ' +
-        'drinks, sales, dailyStats и logs.'
+        'drinks, sales, dailyStats, logs и inventoryOperationsV6.'
       );
     }
 
@@ -827,6 +840,7 @@ export default function Admin() {
   const setCartQty =
     (setter) =>
     (sku, value) => {
+      if (drinkActionLockRef.current || pendingInventoryRef.current) return;
       const quantity = Math.max(
         0,
         Math.floor(
@@ -852,6 +866,7 @@ export default function Admin() {
   const incrementCart =
     (setter) =>
     (sku, step = 1) => {
+      if (drinkActionLockRef.current || pendingInventoryRef.current) return;
       setter((previous) => {
         const current =
           Number(
@@ -881,6 +896,7 @@ export default function Admin() {
   const decrementCart =
     (setter) =>
     (sku, step = 1) => {
+      if (drinkActionLockRef.current || pendingInventoryRef.current) return;
       setter((previous) => {
         const current =
           Number(
@@ -967,551 +983,97 @@ export default function Admin() {
       [saleCart, drinkStock]
     );
 
-  const commitInventoryOperation =
-    async ({
-      type,
-      entries,
-      totalSum = 0
-    }) => {
-      const operationId = newId();
-      const timestamp = serverNow();
-
-      const dayKey =
-        getLocalDayKeyFromTs(
-          timestamp
-        );
-
-      let stockCommitted = false;
-      let stockAfter = {};
-      let abortReason = '';
-
-      if (
-        type !== 'sale' &&
-        type !== 'shipment'
-      ) {
-        return {
-          ok: false,
-          operationId,
-          errorText:
-            'Неизвестный тип операции'
-        };
+  // The receipt, stock deltas, sale rows, revenue and logs are one atomic update.
+  // A pending ID survives a page reload in this tab. Never retry using a new ID.
+  const rememberInventory = (operation) => {
+    sessionStorage.setItem(PENDING_INVENTORY_KEY, JSON.stringify(operation));
+    pendingInventoryRef.current = operation;
+    setPendingInventory(operation);
+  };
+  const clearInventory = () => {
+    sessionStorage.removeItem(PENDING_INVENTORY_KEY);
+    pendingInventoryRef.current = null;
+    setPendingInventory(null);
+  };
+  const finishInventory = (operation) => {
+    clearInventory();
+    if (operation.type === 'sale') { setSaleCart({}); setShowSale(false); }
+    else { setShipmentCart({}); setShowShipment(false); }
+    const count = Object.values(operation.items).reduce((sum, qty) => sum + qty, 0);
+    setUiMsg(operation.type === 'sale'
+      ? `Продано: ${count} шт. На сумму ${operation.totalSum} MDL. Склад, история и выручка сохранены.`
+      : `Поступление добавлено: ${count} шт. Остатки и журнал сохранены.`);
+  };
+  const submitInventory = async (type, resume = false) => {
+    if (drinkActionLockRef.current) return;
+    if (!inventoryConnected || !stockReady) {
+      setUiMsg('Нет подтверждённого соединения со складом. Дождитесь подключения.');
+      return;
+    }
+    if (!resume && pendingInventoryRef.current) return;
+    drinkActionLockRef.current = true;
+    setDrinkActionBusy(true);
+    setUiMsg('');
+    let operation = pendingInventoryRef.current;
+    try {
+      if (!resume) {
+        const entries = Object.entries(type === 'sale' ? saleCart : shipmentCart).filter(([, qty]) => qty > 0);
+        if (!entries.length) return;
+        if (type === 'sale' && entries.some(([sku, qty]) => Number(drinkStock[sku] || 0) < qty)) {
+          setUiMsg('Недостаточно напитков на складе.'); return;
+        }
+        const timestamp = serverNow();
+        operation = makeInventoryOperation({id: newId(), type, entries, drinks: DRINKS, timestamp, dayKey: getLocalDayKeyFromTs(timestamp)});
+        rememberInventory(operation);
       }
-
+      if (!operation) return;
+      const receiptRef = ref(db, `inventoryOperationsV6/${operation.id}`);
+      // Before any replay, check whether Firebase has already confirmed this ID.
+      if (resume) {
+        const receipt = await get(receiptRef);
+        if (receipt.exists()) {
+          if (!sameInventoryOperation(receipt.val(), operation)) throw new Error('Конфликт идентификатора операции. Проверьте журнал.');
+          finishInventory(operation); return;
+        }
+      }
       try {
-        /*
-         * Транзакция выполняется только
-         * для остатков напитков.
-         *
-         * Бронирования, статусы и логи
-         * больше не создают конфликт.
-         */
-        const result =
-          await runTransaction(
-            ref(db, 'drinks/stock'),
-            (stockValue) => {
-              const stock =
-                stockValue &&
-                typeof stockValue ===
-                  'object'
-                  ? {
-                      ...stockValue
-                    }
-                  : {};
-
-              for (
-                const [
-                  sku,
-                  rawQuantity
-                ] of entries
-              ) {
-                const quantity =
-                  Math.floor(
-                    Number(
-                      rawQuantity
-                    )
-                  );
-
-                if (
-                  !DRINKS[sku] ||
-                  !Number.isFinite(
-                    quantity
-                  ) ||
-                  quantity <= 0
-                ) {
-                  abortReason =
-                    'invalid-quantity';
-                  return;
-                }
-
-                const current =
-                  Number(
-                    stock[sku] || 0
-                  );
-
-                if (
-                  !Number.isFinite(
-                    current
-                  ) ||
-                  current < 0
-                ) {
-                  abortReason =
-                    'invalid-stock';
-                  return;
-                }
-
-                const next =
-                  type === 'sale'
-                    ? current -
-                      quantity
-                    : current +
-                      quantity;
-
-                if (next < 0) {
-                  abortReason =
-                    'insufficient-stock';
-                  return;
-                }
-
-                stock[sku] = next;
-              }
-
-              return stock;
-            }
-          );
-
-        if (!result?.committed) {
-          return {
-            ok: false,
-            reason:
-              abortReason ||
-              'transaction-aborted',
-
-            operationId,
-
-            stock:
-              result?.snapshot
-                ?.val() || {}
-          };
-        }
-
-        stockAfter =
-          result.snapshot.val() || {};
-
-        stockCommitted = true;
-
-        await set(
-          ref(
-            db,
-            `drinks/operations/${operationId}`
-          ),
-          {
-            id: operationId,
-            type,
-            timestamp,
-            dayKey,
-            totalSum: Number(
-              totalSum || 0
-            ),
-            items: Object.fromEntries(
-              entries.map(
-                ([sku, quantity]) => [
-                  sku,
-                  Number(quantity)
-                ]
-              )
-            )
-          }
-        );
-
-        if (type === 'sale') {
-          for (
-            const [
-              sku,
-              rawQuantity
-            ] of entries
-          ) {
-            const quantity =
-              Number(rawQuantity);
-
-            const drink =
-              DRINKS[sku];
-
-            await set(
-              ref(
-                db,
-                `sales/${dayKey}/drinks/${operationId}_${sku}`
-              ),
-              {
-                operationId,
-                timestamp,
-                sku,
-                name: drink.name,
-                quantity,
-                qty: quantity,
-                price:
-                  drink.price,
-
-                total:
-                  drink.price *
-                  quantity
-              }
-            );
-          }
-
-          /*
-           * operationId не позволяет
-           * одной продаже попасть в
-           * выручку дважды.
-           */
-          await runTransaction(
-            ref(
-              db,
-              `dailyStats/${dayKey}`
-            ),
-            (dayValue) => {
-              const day =
-                dayValue &&
-                typeof dayValue ===
-                  'object'
-                  ? {
-                      ...dayValue
-                    }
-                  : {};
-
-              const operations =
-                day.revenueOperations &&
-                typeof day
-                  .revenueOperations ===
-                  'object'
-                  ? {
-                      ...day
-                        .revenueOperations
-                    }
-                  : {};
-
-              if (
-                operations[
-                  operationId
-                ]
-              ) {
-                return day;
-              }
-
-              day.revenueMDL =
-                Number(
-                  day.revenueMDL ||
-                    0
-                ) +
-                Number(
-                  totalSum || 0
-                );
-
-              operations[
-                operationId
-              ] = {
-                timestamp,
-
-                totalSum:
-                  Number(
-                    totalSum || 0
-                  )
-              };
-
-              day.revenueOperations =
-                operations;
-
-              return day;
-            }
-          );
-        }
-
-        return {
-          ok: true,
-          operationId,
-          stock: stockAfter
-        };
+        await update(ref(db), inventoryUpdates(operation, DRINKS, increment));
       } catch (error) {
-        console.error(
-          'Ошибка операции со складом:',
-          error
-        );
-
-        /*
-         * Если товар уже списан,
-         * нельзя предлагать повторить
-         * продажу — это спишет его
-         * второй раз.
-         */
-        if (stockCommitted) {
-          return {
-            ok: true,
-            operationId,
-            stock: stockAfter,
-
-            warning:
-              'Склад изменён, но ' +
-              'история или статистика ' +
-              'записалась не полностью: ' +
-              firebaseErrorText(error)
-          };
+        // The write might have committed before the response was interrupted.
+        // A receipt existing with the same ID proves it; never apply a second delta.
+        let receipt;
+        try { receipt = await get(receiptRef); } catch { throw error; }
+        if (receipt.exists() && sameInventoryOperation(receipt.val(), operation)) {
+          finishInventory(operation); return;
         }
-
-        return {
-          ok: false,
-          operationId,
-          error,
-
-          errorText:
-            firebaseErrorText(error)
-        };
-      }
-    };
-
-  const addShipmentAll =
-    async () => {
-      const entries =
-        Object.entries(
-          shipmentCart
-        ).filter(
-          ([, quantity]) =>
-            quantity > 0
-        );
-
-      if (
-        !entries.length ||
-        drinkActionLockRef.current
-      ) {
-        return;
-      }
-
-      setUiMsg('');
-      drinkActionLockRef.current =
-        true;
-
-      setDrinkActionBusy(true);
-
-      try {
-        const transaction =
-          await commitInventoryOperation({
-            type: 'shipment',
-            entries
-          });
-
-        if (!transaction.ok) {
-          setUiMsg(
-            transaction.reason ===
-              'insufficient-stock'
-              ? 'Поступление не применено: некорректное количество.'
-              : `Поступление не применено: ${
-                  transaction.errorText ||
-                  'ошибка Firebase'
-                }`
-          );
-
+        const denied = /permission[_-]denied/i.test(`${error.code} ${error.message}`);
+        if (denied && !receipt.exists()) {
+          const stock = (await get(ref(db, 'drinks/stock'))).val() || {};
+          const insufficient = operation.type === 'sale' && Object.entries(operation.items).some(([sku, qty]) => Number(stock[sku] || 0) < qty);
+          // Server rejected this atomic write. No receipt exists, so no parts were applied.
+          clearInventory();
+          if (resume) {
+            if (operation.type === 'sale') { setSaleCart(operation.items); setShowSale(true); }
+            else { setShipmentCart(operation.items); setShowShipment(true); }
+          }
+          setUiMsg(insufficient ? 'Продажа отклонена: фактического остатка недостаточно. Ничего не списано.' : 'Операция отклонена Firebase. Ничего не изменено. Проверьте правила V6 и числовые остатки.');
           return;
         }
-
-        for (
-          const [
-            sku,
-            quantity
-          ] of entries
-        ) {
-          const drink =
-            DRINKS[sku];
-
-          const remaining =
-            Number(
-              transaction.stock?.[
-                sku
-              ] || 0
-            );
-
-          await addLog(
-            `Поступление напитков: ${drink.name} × ${quantity} (остаток: ${remaining})`
-          ).catch((error) => {
-            console.error(
-              'Не удалось записать журнал:',
-              error
-            );
-          });
-        }
-
-        setShipmentCart({});
-        setShowShipment(false);
-
-        setUiMsg(
-          transaction.warning ||
-            `Поступление добавлено: ${
-              entries.length
-            } поз., всего ${
-              entries.reduce(
-                (
-                  sum,
-                  [, quantity]
-                ) =>
-                  sum + quantity,
-                0
-              )
-            } шт.`
-        );
-      } catch (error) {
-        console.error(error);
-
-        setUiMsg(
-          'Ошибка при добавлении поступления'
-        );
-      } finally {
-        drinkActionLockRef.current =
-          false;
-
-        setDrinkActionBusy(false);
+        throw error;
       }
-    };
-
-  const sellAll = async () => {
-    const entries =
-      Object.entries(
-        saleCart
-      ).filter(
-        ([, quantity]) =>
-          quantity > 0
-      );
-
-    if (
-      !entries.length ||
-      drinkActionLockRef.current
-    ) {
-      return;
-    }
-
-    setUiMsg('');
-
-    const insufficient =
-      entries.some(
-        ([sku, quantity]) =>
-          Number(
-            drinkStock?.[sku] ||
-              0
-          ) < quantity
-      );
-
-    if (insufficient) {
-      setUiMsg(
-        'Недостаточно на складе для выбранных позиций'
-      );
-
-      return;
-    }
-
-    drinkActionLockRef.current =
-      true;
-
-    setDrinkActionBusy(true);
-
-    try {
-      const totalSum =
-        entries.reduce(
-          (
-            sum,
-            [sku, quantity]
-          ) =>
-            sum +
-            (
-              DRINKS[sku]
-                ?.price || 0
-            ) *
-              quantity,
-          0
-        );
-
-      const transaction =
-        await commitInventoryOperation({
-          type: 'sale',
-          entries,
-          totalSum
-        });
-
-      if (!transaction.ok) {
-        setUiMsg(
-          transaction.reason ===
-            'insufficient-stock'
-            ? 'Продажа не выполнена: фактического остатка уже недостаточно.'
-            : `Продажа не выполнена: ${
-                transaction.errorText ||
-                'ошибка Firebase'
-              }`
-        );
-
-        return;
-      }
-
-      for (
-        const [
-          sku,
-          quantity
-        ] of entries
-      ) {
-        const drink =
-          DRINKS[sku];
-
-        const remaining =
-          Number(
-            transaction.stock?.[
-              sku
-            ] || 0
-          );
-
-        await addLog(
-          `Продажа: ${drink.name} × ${quantity} = ${
-            drink.price *
-            quantity
-          } MDL (остаток: ${remaining})`
-        ).catch((error) => {
-          console.error(
-            'Не удалось записать журнал:',
-            error
-          );
-        });
-      }
-
-      /*
-       * Корзина очищается после
-       * успешного списания.
-       */
-      setSaleCart({});
-      setShowSale(false);
-
-      setUiMsg(
-        transaction.warning ||
-          `Продано: ${
-            entries.length
-          } поз. / ${
-            entries.reduce(
-              (
-                sum,
-                [, quantity]
-              ) =>
-                sum + quantity,
-              0
-            )
-          } шт. На сумму ${totalSum} MDL`
-      );
+      finishInventory(operation);
     } catch (error) {
-      console.error(error);
-
-      setUiMsg(
-        `Ошибка при продаже: ${
-          firebaseErrorText(error)
-        }`
-      );
+      console.error('Ошибка операции со складом:', error);
+      setUiMsg(pendingInventoryRef.current
+        ? `Результат операции не подтверждён. Не оформляйте её повторно с новым ID. Нажмите «Проверить / повторить». ${firebaseErrorText(error)}`
+        : `Операция не отправлена: ${firebaseErrorText(error)}`);
     } finally {
-      drinkActionLockRef.current =
-        false;
-
+      drinkActionLockRef.current = false;
       setDrinkActionBusy(false);
     }
   };
+  const addShipmentAll = () => submitInventory('shipment');
+  const sellAll = () => submitInventory('sale');
 
   useEffect(() => {
     const intervalId =
@@ -1567,6 +1129,7 @@ export default function Admin() {
       '',
       '=== Итоги за день ===',
       `Дата: ${todayKey}`,
+      `ПК: ${format(dailyStats.pc || 0)}`,
       `VR: ${format(dailyStats.vr)}`,
       `PlayStation: ${format(dailyStats.ps)}`,
       `Бильярд: ${format(dailyStats.billiard)}`,
@@ -1600,6 +1163,7 @@ export default function Admin() {
 
   return (
     <div className="admin-panel">
+      <CatalogAdmin />
       <button
         className="button-log"
         onClick={downloadLog}
@@ -1612,6 +1176,7 @@ export default function Admin() {
           <p>
             Дата: {todayKey}
           </p>
+          <p>ПК: {Math.floor((dailyStats.pc || 0) / 3600000)} ч {Math.floor(((dailyStats.pc || 0) % 3600000) / 60000)} мин</p>
 
           <p>
             VR:{' '}
@@ -1963,7 +1528,14 @@ export default function Admin() {
 
         <div className="drinks-section">
           <h3>Напитки</h3>
-
+          {(!inventoryConnected || !stockReady) && <p className="ui-msg" role="status">Склад недоступен — продажи и поступления временно заблокированы.</p>}
+          {pendingInventory && <div className="inventory-pending" role="status">
+            <strong>Операция ожидает подтверждения</strong>
+            <p>{pendingInventory.type === 'sale' ? 'Продажа' : 'Поступление'}: {Object.values(pendingInventory.items || {}).reduce((sum, qty) => sum + qty, 0)} шт. {pendingInventory.type === 'sale' ? ` · ${pendingInventory.totalSum} MDL` : ''}</p>
+            <p>Не создавайте эту операцию заново. Проверка использует тот же ID.</p>
+            <button type="button" disabled={drinkActionBusy || !inventoryConnected || !stockReady} onClick={() => submitInventory(pendingInventory.type, true)}>Проверить / повторить</button>
+          </div>}
+          <fieldset className="inventory-fieldset" disabled={drinkActionBusy || !!pendingInventory || !inventoryConnected || !stockReady}>
           <div className="drinks-forms">
             <div
               className={
@@ -2306,8 +1878,9 @@ export default function Admin() {
             </div>
           </div>
 
+          </fieldset>
           {uiMsg && (
-            <div className="ui-msg">
+            <div className="ui-msg" role="status">
               {uiMsg}
             </div>
           )}

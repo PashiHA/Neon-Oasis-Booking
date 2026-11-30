@@ -5,11 +5,15 @@ import {
   Routes,
   Route,
   Link,
-  useNavigate,
+  NavLink,
   useLocation,
   Navigate
 } from 'react-router-dom';
 import './App.css';
+import NeonSideArt from './components/NeonSideArt';
+import Login from './Login';
+import { auth } from './firebase';
+import { onIdTokenChanged, signOut } from 'firebase/auth';
 import Home from './components/Home';
 import Admin from './components/Admin';
 import Booking from './components/booking';
@@ -18,26 +22,32 @@ import BookingEdit from "./components/BookingEdit";
 import logo from './img/logo.png';
 import { FaInstagram, FaTiktok, FaMapMarkerAlt } from 'react-icons/fa';
 
-const ADMIN_PASSWORD = process.env.REACT_APP_ADMIN_PASSWORD;
 
 function ProtectedAdmin() {
-  const [authorized, setAuthorized] = useState(false);
-  const navigate = useNavigate();
-  const location = useLocation();
-
+  const [state, setState] = useState('loading');
   useEffect(() => {
-    if (!authorized) {
-      const pwd = window.prompt('Введите пароль для доступа в админ-панель:');
-      if (pwd === ADMIN_PASSWORD) {
-        setAuthorized(true);
-      } else {
-        alert('Неверный пароль');
-        navigate('/', { replace: true });
+    let active = true;
+    let sequence = 0;
+    const unsubscribe = onIdTokenChanged(auth, async user => {
+      const current = ++sequence;
+      let next = 'login';
+      if (user) {
+        try { next = (await user.getIdTokenResult()).claims.admin === true ? 'admin' : 'denied'; }
+        catch { next = 'denied'; }
       }
-    }
-  }, [authorized, navigate, location]);
+      if (active && current === sequence) setState(next);
+    });
+    return () => { active = false; unsubscribe(); };
+  }, []);
+  if (state === 'loading') return <p>Проверяем доступ…</p>;
+  if (state === 'denied') return <div className="login-form"><p>У этой учётной записи нет прав администратора.</p><button onClick={() => signOut(auth)}>Выйти</button></div>;
+  if (state !== 'admin') return <Login />;
+  return <><div className="admin-session"><button className="neo-button secondary" onClick={() => signOut(auth)}>Выйти из админ-панели</button></div><Admin /></>;
+}
 
-  return authorized ? <Admin /> : null;
+function PublicArt() {
+  const { pathname } = useLocation();
+  return /^\/(?:booking(?:\/edit)?|gamescatalog)?\/?$/i.test(pathname) ? <NeonSideArt key={pathname} /> : null;
 }
 
 function App() {
@@ -47,15 +57,24 @@ function App() {
     <Router>
       {/* Фон-обертка: кирпич + неон-импульсы */}
       <div className="site-bg">
-        <div style={{ fontFamily: 'Exo 2' }}>
-          <header>
-            <img src={logo} alt="Logo" />
+        <div className="site-shell">
+          <PublicArt />
+          <header className="site-header">
+            <div className="header-inner">
+            <Link to="/" className="brand-link" aria-label="Neon Oasis — главная"><img src={logo} alt=""/><span className="brand-wordmark">NEON OASIS<small>GAMING & ENTERTAINMENT</small></span></Link>
+            <nav className="desktop-nav" aria-label="Главное меню">
+              <NavLink className="link" to="/" end>Главная</NavLink>
+              <NavLink className="link" to="/booking">Бронирование</NavLink>
+              <NavLink className="link" to="/GamesCatalog">Каталог игр</NavLink>
+            </nav>
+            <Link className="neo-button primary" to="/booking">Забронировать →</Link>
 
             {/* Гамбургер-кнопка */}
-            <div className="hamburger" onClick={() => setMenuOpen(!menuOpen)}>
+            <button type="button" className="hamburger" aria-label="Меню" aria-expanded={menuOpen} onClick={() => setMenuOpen(!menuOpen)}>
               <span></span>
               <span></span>
               <span></span>
+            </button>
             </div>
 
             {/* Мобильное меню */}
@@ -65,27 +84,21 @@ function App() {
               <Link className="link" to="/GamesCatalog" onClick={() => setMenuOpen(false)}> Каталог игр</Link>
             </nav>
 
-            {/* Десктопное меню */}
-            <nav className="desktop-nav">
-              <Link className="link" to="/">Главная</Link>
-              <Link className="link" to="/booking">Бронирование</Link>
-              <Link className="link" to="/GamesCatalog">Каталог игр</Link>
-            </nav>
           </header>
 
           <main className="main">
             <Routes>
               <Route path="/" element={<Home />} />
-              <Route path="/booking" element={<Booking />} />
+              <Route path="/booking" element={<div className="art-route"><Booking /></div>} />
               <Route path="/admin" element={<ProtectedAdmin />} />
-              <Route path="/GamesCatalog" element={<GamesCatalog />} />
+              <Route path="/GamesCatalog" element={<div className="art-route"><GamesCatalog /></div>} />
               <Route path="*" element={<Navigate to="/" replace />} />
-              <Route path="/booking/edit" element={<BookingEdit />} />
+              <Route path="/booking/edit" element={<div className="art-route"><BookingEdit /></div>} />
             </Routes>
           </main>
 
           <footer className="footer">
-                <img src={logo} alt="Logo" />
+                <img src={logo} alt="Neon Oasis" />
 
                 <div className="footer-info">
                   <div className="footer-line">

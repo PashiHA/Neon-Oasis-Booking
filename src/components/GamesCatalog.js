@@ -8,6 +8,8 @@ import React, {
 
 import styles from "./GamesCatalog.module.css";
 import emptyCover from "../img/billiard.png";
+import {db} from "../firebase";
+import {ref,onValue} from "firebase/database";
 
 /* =========================================================
    НАСТРОЙКИ
@@ -25,17 +27,6 @@ const VR_PLAYERS = [
   "2 игрока",
   "4 игрока",
 ];
-
-const API_SERVER =
-  process.env.REACT_APP_API_URL ||
-  (
-    process.env.NODE_ENV === "development"
-      ? "http://localhost:5000"
-      : ""
-  );
-
-const VR_GAMES_API =
-  `${API_SERVER}/api/vr-games`;
 
 const BOOKING_NOTICE_STYLE = {
   marginTop: "8px",
@@ -690,7 +681,7 @@ const LOCAL_VR_GAMES =
     installed: true,
   }));
 
-function mergeVrCatalog(remoteGames) {
+export function mergeVrCatalog(remoteGames) {
   const localByTitle = new Map(
     LOCAL_VR_GAMES.map((game) => [
       normalizeTitle(game.title),
@@ -1257,101 +1248,49 @@ function Modal({
    ОСНОВНОЙ КОМПОНЕНТ
 ========================================================= */
 
-export default function GamesCatalog() {
-  const [openKey, setOpenKey] =
-    useState(null);
-
-  const [vrFilter, setVrFilter] =
-    useState("Все");
-
-  const [vrPlayers, setVrPlayers] =
-    useState("Все");
+export function useCatalogSections() {
 
   const [
     currentVrGames,
     setCurrentVrGames,
   ] = useState(LOCAL_VR_GAMES);
 
-  useEffect(() => {
-    const controller =
-      new AbortController();
-
-    async function updateVrCatalog() {
-      try {
-        const response = await fetch(
-          VR_GAMES_API,
-          {
-            signal:
-              controller.signal,
-
-            headers: {
-              Accept:
-                "application/json",
-            },
-          }
-        );
-
-        if (!response.ok) {
-          throw new Error(
-            `Ошибка API: ${response.status}`
-          );
-        }
-
-        const payload =
-          await response.json();
-
-        const remoteGames =
-          Array.isArray(payload)
-            ? payload
-            : payload.games;
-
-        /*
-         * Пустой ответ не принимаем,
-         * чтобы каталог не очистился.
-         */
-        if (
-          !Array.isArray(
-            remoteGames
-          ) ||
-          remoteGames.length === 0
-        ) {
-          throw new Error(
-            "API вернул пустой каталог"
-          );
-        }
-
-        setCurrentVrGames(
-          mergeVrCatalog(
-            remoteGames
-          )
-        );
-      } catch (error) {
-        if (
-          error.name !==
-          "AbortError"
-        ) {
-          console.warn(
-            "Не удалось обновить каталог Horizon+.",
-            error
-          );
-        }
-      }
+  const [metaState,setMetaState]=useState({status:'loading',updatedAt:0,count:0});
+  useEffect(()=>onValue(ref(db,'metaVrCatalogV7'),snap=>{
+    const payload=snap.val();
+    if (!Array.isArray(payload?.games) || !payload.games.length || !Number.isFinite(payload.updatedAt)) {
+      setMetaState(old=>({...old,status:'missing'})); return;
     }
+    setCurrentVrGames(mergeVrCatalog(payload.games));
+    setMetaState({status:'ready',updatedAt:payload.updatedAt,count:payload.games.length});
+  },()=>setMetaState(old=>({...old,status:'error'}))),[]);
 
-    updateVrCatalog();
+  const [edits,setEdits] = useState({});
+  const [catalogState,setCatalogState] = useState('loading');
+  useEffect(()=>onValue(ref(db,'gameCatalogEdits'), snap=>{setEdits(snap.val()||{});setCatalogState('ready');},()=>setCatalogState('error')),[]);
+  const sections = useMemo(()=>createSections(currentVrGames).map(section=>{
+    const entries = Object.entries(edits).filter(([,v])=>v && v.catalog === section.key);
+    const matched = new Set();
+    const items = section.items.map(game=>{
+      const baseKey = getMetaId(game) ? `meta:${getMetaId(game)}` : `title:${normalizeTitle(game.title)}`;
+      const record = entries.find(([,v])=>v.baseKey===baseKey || (v.baseKey && v.baseTitle && normalizeTitle(v.baseTitle)===normalizeTitle(game.title)));
+      if(!record) return {...game,_baseKey:baseKey,_baseTitle:game.title};
+      const [id,v]=record;matched.add(id);
+      return {...game,title:v.title,imageUrl:v.imageUrl,_editId:id,_baseKey:v.baseKey,_baseTitle:v.baseTitle};
+    });
+    // Preserve manual additions; a subscription-game edit must not resurrect a removed title.
+    // The stored edit remains in Firebase and is reapplied if the title returns.
+    for(const [id,v] of entries) if(!matched.has(id) && (!v.baseKey || section.key !== "vr")) items.push({title:v.title,imageUrl:v.imageUrl,description:'',trailerUrl:'#',ageCategories:['Дети','Подростки','Взрослые'],maxPlayers:null,installed:true,_editId:id,_baseKey:v.baseKey||'',_baseTitle:v.baseTitle||''});
+    return {...section,items};
+  }),[currentVrGames,edits]);
+  return {sections,catalogState,metaState};
+}
 
-    return () => {
-      controller.abort();
-    };
-  }, []);
-
-  const sections = useMemo(
-    () =>
-      createSections(
-        currentVrGames
-      ),
-    [currentVrGames]
-  );
+export default function GamesCatalog() {
+  const [openKey,setOpenKey]=useState(null);
+  const [vrFilter,setVrFilter]=useState('Все');
+  const [vrPlayers,setVrPlayers]=useState('Все');
+  const {sections,catalogState,metaState}=useCatalogSections();
 
   const activeSection = useMemo(
     () =>
@@ -1459,6 +1398,8 @@ export default function GamesCatalog() {
         </p>
       </div>
 
+      <p role="status" className={styles.pageSubtitle}>{metaState.updatedAt ? `Meta Horizon+: последнее сохранённое обновление ${new Date(metaState.updatedAt).toLocaleString('ru-RU',{timeZone:'Europe/Chisinau'})}${metaState.status==='error'?' · Нет связи с базой':''}` : metaState.status==='loading'?'Загрузка списка Meta Horizon+…':'Meta Horizon+: актуальный список пока недоступен. Показан резервный каталог.'}</p>
+      {catalogState === 'error'  && <p role="status" className={styles.pageSubtitle}>Не удалось загрузить обновления каталога. Показан базовый список игр.</p>}
       <div
         className={styles.sections}
       >
@@ -1505,7 +1446,7 @@ export default function GamesCatalog() {
                   type="button"
                   title="Показать все"
                 >
-                  ⋯
+                  Все игры ({section.items.length}) →
                 </button>
               </div>
 
@@ -1514,15 +1455,12 @@ export default function GamesCatalog() {
                   styles.previewGrid
                 }
               >
-                {section.items
+                {[...section.items].sort((a,b) => Number(Boolean(b._editId && !b._baseKey)) - Number(Boolean(a._editId && !a._baseKey)))
                   .slice(0, 4)
                   .map((item) => (
                     <MiniCard
                       key={
-                        getMetaId(
-                          item
-                        ) ||
-                        item.title
+                        item._editId || item._baseKey || item.title
                       }
                       item={item}
                     />
@@ -1612,8 +1550,7 @@ export default function GamesCatalog() {
           {modalItems.map((game) => (
             <div
               key={
-                getMetaId(game) ||
-                game.title
+                game._editId || game._baseKey || game.title
               }
               className={
                 styles.modalCard

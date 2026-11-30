@@ -1,0 +1,79 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "statuses": {
+      ".read": true,
+      ".write": "auth != null && auth.token.admin === true"
+    },
+    "bookings": {
+      ".read": "auth != null && auth.token.admin === true",
+      ".write": "auth != null && auth.token.admin === true",
+      ".indexOn": [
+        "date"
+      ]
+    },
+    "gameCatalogEdits": {
+      ".read": true,
+      ".write": "auth != null && auth.token.admin === true",
+      "$id": {
+        ".validate": "newData.hasChildren(['catalog','title','imageUrl','baseKey','baseTitle'])",
+        "catalog": {
+          ".validate": "newData.isString() && (newData.val() === 'vr' || newData.val() === 'ps' || newData.val() === 'sim' || newData.val() === 'pc')"
+        },
+        "title": {
+          ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 120"
+        },
+        "imageUrl": {
+          ".validate": "newData.isString() && newData.val().length <= 2048 && newData.val().matches(/^https:\\/\\/.+$/)"
+        },
+        "baseKey": {
+          ".validate": "newData.isString() && newData.val().length <= 500"
+        },
+        "baseTitle": {
+          ".validate": "newData.isString() && newData.val().length <= 200"
+        },
+        "$other": {
+          ".validate": false
+        }
+      }
+    },
+    "dailyStats": {
+      ".read": "auth != null && auth.token.admin === true",
+      ".write": "auth != null && auth.token.admin === true",
+      "$day": {
+        "revenueMDL": {
+          ".validate": "newData.isNumber() && newData.val() >= 0 && (!data.exists() || data.isNumber())"
+        }
+      }
+    },
+    "logs": {
+      ".read": "auth != null && auth.token.admin === true",
+      ".write": "auth != null && auth.token.admin === true"
+    },
+    "drinks": {
+      ".read": "auth != null && auth.token.admin === true",
+      ".write": "auth != null && auth.token.admin === true",
+      "stock": {
+        "$sku": {
+          ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() % 1 == 0 && (!data.exists() || data.isNumber())"
+        }
+      }
+    },
+    "sales": {
+      ".read": "auth != null && auth.token.admin === true",
+      ".write": "auth != null && auth.token.admin === true"
+    },
+    "inventoryOperationsV6": {
+      ".read": "auth != null && auth.token.admin === true",
+      "$id": {
+        ".write": "auth != null && auth.token.admin === true && !data.exists() && newData.exists()",
+        ".validate": "newData.hasChildren(['id','type','timestamp','dayKey','totalSum','items']) && newData.child('id').val() == $id && (newData.child('type').val() == 'sale' || newData.child('type').val() == 'shipment') && newData.child('timestamp').isNumber() && newData.child('dayKey').isString() && newData.child('totalSum').isNumber() && newData.child('totalSum').val() >= 0"
+      }
+    },
+    "metaVrCatalogV7": {
+      ".read": true,
+      ".write": false
+    }
+  }
+}

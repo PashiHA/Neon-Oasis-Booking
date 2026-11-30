@@ -45,8 +45,9 @@ function sha256(x) {
 
 // Проверка вместимости при изменении
 async function checkCapacity(db, bookingId, next) {
-  const capacity = { VR: 4, PS5: 2, Billiard: 2, Autosim: 2, PC: 5 };
-  const max = capacity[next.service] || 1;
+  const capacity = { VR: 4, PS5: 2, Billiard: 2, Autosim: 2, PC: 10 };
+  const max = Object.prototype.hasOwnProperty.call(capacity, next.service) ? capacity[next.service] : 0;
+  if (!max || !Number.isInteger(next.quantity) || next.quantity < 1 || next.quantity > max || !/^\d{4}-\d{2}-\d{2}$/.test(next.date) || !/^(1[2-9]|2[0-3]):(00|30)$/.test(next.time)) return {ok:false,error:"Некорректные параметры брони"};
 
   const snap = await db.ref("bookings").orderByChild("date").equalTo(next.date).once("value");
   const all = snap.val() || {};
@@ -59,7 +60,7 @@ async function checkCapacity(db, bookingId, next) {
     })
     .reduce((sum, [, b]) => sum + (Number(b.quantity) || 1), 0);
 
-  const q = Number(next.quantity) || 1;
+  const q = Number(next.quantity ?? 1);
   if (used + q > max) {
     return { ok: false, error: `На выбранный таймслот осталось только ${Math.max(0, max - used)} мест` };
   }
@@ -117,7 +118,7 @@ module.exports = async (req, res) => {
     next.name = String(next.name || "").trim();
     next.phone = String(next.phone || "").trim();
     next.email = String(next.email || "").trim();
-    next.quantity = Number(next.quantity) || 1;
+    next.quantity = Number(next.quantity ?? 1);
 
     if (!next.service || !next.date || !next.time || !next.name || !next.phone) {
       return sendJson(res, 400, { error: "Некорректные данные" });
@@ -149,6 +150,6 @@ module.exports = async (req, res) => {
     return sendJson(res, 200, { ok: true });
   } catch (err) {
     console.error("update booking error:", err);
-    return sendJson(res, 500, { error: "Server error", details: String(err?.message || err) });
+    return sendJson(res, 500, { error: "Server error" });
   }
 };

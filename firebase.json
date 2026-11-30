@@ -11,8 +11,10 @@
         "firebase-debug.*.log",
         "*.local"
       ],
-      "predeploy": [
-      ]
+      "predeploy": []
     }
-  ]
+  ],
+  "database": {
+    "rules": "database.rules.json"
+  }
 }

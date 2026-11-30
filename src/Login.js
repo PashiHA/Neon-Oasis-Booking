@@ -1,32 +1,9 @@
-// src/Login.js
-import React, { useState } from 'react';
-import { getAuth, signInWithEmailAndPassword } from 'firebase/auth';
-import './Login.css'; // создайте рядом стили
-
-const auth = getAuth();
-
-export default function Login({ onSuccess }) {
-  const [email, setEmail] = useState('admin@oasis.com');
-  const [pass, setPass] = useState('');
-  const [error, setError] = useState('');
-
-  const submit = async e => {
-    e.preventDefault();
-    try {
-      await signInWithEmailAndPassword(auth, email, pass);
-      onSuccess(); // рендерим Admin
-    } catch {
-      setError('Неправильный логин или пароль');
-    }
-  };
-
-  return (
-    <form onSubmit={submit} className="login-form">
-      <h2>Вход в панель администратора</h2>
-      <input type="email"    value={email} onChange={e=>setEmail(e.target.value)} placeholder="Email"    required />
-      <input type="password" value={pass}  onChange={e=>setPass(e.target.value)}   placeholder="Пароль" required />
-      <button type="submit">Войти</button>
-      {error && <div className="error">{error}</div>}
-    </form>
-  );
+import React, {useState} from 'react';
+import {signInWithEmailAndPassword, setPersistence, browserSessionPersistence} from 'firebase/auth';
+import {auth} from './firebase';
+import './Login.css';
+export default function Login(){
+ const [email,setEmail]=useState(''); const [password,setPassword]=useState(''); const [error,setError]=useState(''); const [busy,setBusy]=useState(false);
+ async function submit(e){e.preventDefault();setError('');setBusy(true);try{await setPersistence(auth,browserSessionPersistence);await signInWithEmailAndPassword(auth,email.trim(),password);}catch{setError('Не удалось войти. Проверьте данные или обратитесь к администратору.');}finally{setPassword('');setBusy(false);}}
+ return <form className="login-form" onSubmit={submit}><h2>Вход в панель администратора</h2><label>E-mail<input type="email" autoComplete="username" required value={email} onChange={e=>setEmail(e.target.value)}/></label><label>Пароль<input type="password" autoComplete="current-password" required value={password} onChange={e=>setPassword(e.target.value)}/></label><button disabled={busy}>{busy?'Вход…':'Войти'}</button>{error&&<p role="alert">{error}</p>}</form>;
 }

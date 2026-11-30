@@ -91,7 +91,7 @@ module.exports = async (req, res) => {
     const service = String(body?.service || "").trim();
     const date = String(body?.date || "").trim();
     const time = String(body?.time || "").trim();
-    const quantity = Number(body?.quantity) || 1;
+    const quantity = Number(body?.quantity ?? 1);
 
     if (!name || !phone || !service || !date || !time || !quantity) {
       return sendJson(res, 400, { error: "Заполните все обязательные поля" });
@@ -102,15 +102,16 @@ module.exports = async (req, res) => {
     const db = admin.database();
 
     // ✅ вместимость, включая ПК
-    const capacity = { VR: 4, PS5: 2, Billiard: 2, Autosim: 2, PC: 5 };
-    const max = capacity[service] || 1;
+    const capacity = { VR: 4, PS5: 2, Billiard: 2, Autosim: 2, PC: 10 };
+    const max = Object.prototype.hasOwnProperty.call(capacity, service) ? capacity[service] : 0;
+    if (!max || !Number.isInteger(quantity) || quantity < 1 || quantity > max || !/^\d{4}-\d{2}-\d{2}$/.test(date) || !/^(1[2-9]|2[0-3]):(00|30)$/.test(time)) return sendJson(res, 400, {error:"Некорректные параметры брони"});
 
     // ✅ серверная проверка занятости слота
     const snap = await db.ref("bookings").orderByChild("date").equalTo(date).once("value");
     const all = snap.val() || {};
 
     const used = Object.values(all)
-      .filter((b) => b.service === service && b.time === time)
+      .filter((b) => b.status !== "cancelled" && b.service === service && b.time === time)
       .reduce((sum, b) => sum + (Number(b.quantity) || 1), 0);
 
     if (used + quantity > max) {
@@ -203,7 +204,7 @@ module.exports = async (req, res) => {
     console.error("create booking error:", err);
     return sendJson(res, 500, {
       error: "Server error",
-      details: String(err?.message || err),
+      
     });
   }
 };
